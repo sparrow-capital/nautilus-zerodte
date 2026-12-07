@@ -1,9 +1,0 @@
-# US equity 0DTE session — T-30m blackout before market close (Phase 8 — secondary)
-
-session:
-  expiry_mode: us_equity_close
-  blackout_minutes_before_close: 30
-  market_close_utc: "21:00"
-
-subscriptions:
-  chain_snapshot_interval_ms: 60000

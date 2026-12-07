@@ -14,20 +14,18 @@ dist/
 .coverage
 htmlcov/
 
-# Secrets — never commit
+# Secrets - never commit
 .env
 .env.*
 !.env.example
 
-
-# Notebooks / editors / OS
-.ipynb_checkpoints/
+# Editors / OS
 .DS_Store
 .idea/
 
-# Run artifacts
+# Run artifacts and recorded data
 runs/
-data/streaming/
+data/streams/
 data/catalogs/
 
 # Local agent tooling

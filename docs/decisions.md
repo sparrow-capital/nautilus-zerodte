@@ -1,321 +1,90 @@
 # Decision log
 
-One entry per decision that a future session must not silently undo. Each carries the decision,
-why, and the **reversal condition** - what would have to be observed for us to change our mind.
-Newest at the bottom.
-
-Format: **D<n> - title / Date / Decision / Why / Reversal condition.**
-
----
-
-## D1 - Extend NautilusTrader, do not vendor or rewrite
-**2026-09-05**
-
-**Decision.** Stay a thin extension of NautilusTrader. Keep the extension thin: gates, strategy
-FSM, cost models, journal, evaluation harness. Nothing else.
-
-**Why.** The existing skeleton is sound and already carries gates, FSM, journal, adapters, and a
-test suite. Reimplementing engine concerns is unbounded work in a domain where wrong means money.
-
-**Reversal condition.** NautilusTrader's release cadence or API stability makes tracking upstream
-more expensive than owning the equivalent code, or a needed capability is repeatedly rejected
-upstream.
-
----
-
-## D2 - Replace "open the holdout once" with a registered trial budget
-**2026-09-05**
-
-**Decision.** Drop the one-shot out-of-sample rule. Instead: register every trial program-wide,
-deflate reported statistics by the trial count (DSR, PBO), prefer CPCV to a single holdout, and
-budget holdout openings (default 10) after which the holdout retires and a new one accrues from
-newly arrived data. Forward paper trading is treated as the real holdout.
-
-**Why.** What corrupts inference is not looking at held-out data, it is failing to account for how
-many times you looked. Deribit 0DTE history is finite and unrepeatable, so a one-shot rule
-guarantees the program runs out of clean data, at which point people cheat quietly - which is
-strictly worse than an honest accounting. A single holdout run is also one draw with no error bar;
-CPCV gives a distribution and a PBO estimate.
-
-**Reversal condition.** The trial registry proves unenforceable in practice (trials happening
-outside it), in which case a cruder taboo may beat unreliable bookkeeping.
-
-**Supersedes.** The original draft tenet in the first version of `CLAUDE.md`.
-
----
-
-## D3 - Attribution gates on the sign of the residual, not its size
-**2026-09-05**
-
-**Decision.** A profitable run is blocked from adoption when the per-trade residual has a mean
-significantly different from zero. A large but zero-mean residual does not block.
-
-**Why.** The two cases have opposite implications. A signed residual is a modelling error with a
-direction: you are being paid by something you do not understand, cannot size, and cannot tell
-when it stops. An unsigned residual is discretisation and truncation noise from finite snapshot
-intervals - a precision problem, not a correctness one. A single magnitude threshold conflates
-them, rejecting good work while waving through the dangerous kind.
-
-**Reversal condition.** The residual turns out to be dominated by a term that is signed for a
-benign and fully understood reason, making the test reject correct work repeatedly.
-
----
-
-## D4 - Attribution must be a path sum and must include delta, funding, and the inverse term
-**2026-09-05**
-
-**Decision.** The PnL decomposition is computed per snapshot interval and summed, and includes
-delta, gamma, theta, vega, vanna, volga, charm, the Deribit inverse-contract cross term, perp
-funding, commission, and slippage. Defects A1-A6 in `docs/quant/attribution.md` are the gap
-between this and the current code.
-
-**Why.** The inherited decomposition is theta plus gamma plus vega only, with greeks frozen at
-fill. It has no delta term at all while the strategy deliberately carries up to 0.30 residual
-delta between hedges, so the largest term is missing. For 0DTE, a two-endpoint expansion with a
-frozen gamma is not an approximation, it is a different quantity. Until this is fixed the residual
-test cannot be satisfied by anyone, which would make D3 a dead letter.
-
-**Reversal condition.** Measurement shows a term is consistently negligible relative to the
-residual tolerance, in which case drop that term specifically and record it here.
-
----
-
-## D5 - No maker fills in backtest without a queue-position model
-**2026-09-05**
-
-**Decision.** Backtest fills cross the spread, cap at displayed size, and apply a participation
-limit. Passive fills are not modelled unless a queue-position and adverse-selection model exists.
-
-**Why.** In 0DTE options this is the largest known manufacturer of fake edge. Assuming passive
-fills assumes front-of-queue and that nothing informed traded through you; both are wrong in the
-flattering direction, and the resulting backtest looks excellent and loses money.
-
-**Reversal condition.** A queue model exists, is documented, and is validated against recorded
-fills from live or paper trading.
-
----
-
-## D6 - Two-dimensional shock grid with no assumed skew sign, plus a margin guardrail
-**2026-09-05**
-
-**Decision.** Replace the single `spot_shock` / `vol_shock` pair with a joint spot-vol grid
-calibrated to trailing realised volatility, plus a fixed catastrophic scenario that does not shrink
-in calm markets. Add a margin-utilisation guardrail measured under the grid.
-
-**Why.** `spot_shock: 0.01` is not a shock for BTC. The equity reflex "spot down implies vol up"
-is unreliable in crypto, where skew flips to calls-bid in bull phases, so a one-dimensional shock
-misprices the corner you actually blow up in. Separately, Deribit portfolio margin on coin-settled
-products means collateral revalues with the position: a short-vol book can be directionally right
-and still be liquidated, and no guardrail currently covers that at all.
-
-**Reversal condition.** Measured joint spot-vol behaviour turns out stable enough in sign that the
-grid is redundant - which would be a genuinely surprising finding and should be recorded with its
-evidence.
-
----
-
-## D7 - Documentation is tiered, with CLAUDE.md kept minimal
-**2026-09-05**
-
-**Decision.** `CLAUDE.md` holds only what applies on every task: tenets as one-liners, hard rules,
-routing, commands. `INDEX.md` routes to on-demand files. `INTENTS.md` holds why and what success
-is. Detail lives in `docs/`, with the math-heavy files grouped under `docs/quant/`. Rules never go
-in `docs/implementation/`, which describes as-built mechanics and rots with the code.
-
-**Why.** The always-loaded file is a tax on every turn, including turns that have nothing to do
-with its contents. Progressive disclosure keeps the tax small while keeping the detail one hop
-away. Separating rules from as-built descriptions stops rules from decaying silently when code
-changes.
-
-**Reversal condition.** The routing proves lossy in practice - sessions repeatedly miss a rule
-because it was one hop away - in which case promote the specific missed rules into `CLAUDE.md`
-rather than abandoning the tiering.
-
----
-
-## D9 - Run artifacts resolve under ZERODTE_RUNS_DIR, with an autouse tripwire in tests
-**2026-09-05**
-
-**Decision.** `AppConfig.resolved_journal_path` resolves relative paths against
-`ZERODTE_RUNS_DIR` when that variable is set, falling back to `runs/`. Precedence is explicit
-argument, then the variable, then `runs/`. The read happens in the resolver in
-`config/strategy.py`, not in `config/loader.py:_apply_env_overrides`. `tests/conftest.py` sets
-the variable per test and adds a second autouse fixture that fails any test which writes into
-the repo's own `runs/`.
-
-**Why.** Running the suite from the repo root appended NODE_START, NODE_STOP and a WARN-level
-FLATTEN_REQUEST to `runs/latest.jsonl` - the operator's real audit trail, same schema, no
-provenance marker, because `JournalEntry` is frozen and carries no test flag. The env read has
-to sit in the resolver because a directly constructed `AppConfig()` never passes through the
-loader, and that is exactly what the tests do. The resolver is also the single chokepoint every
-production caller already funnels through, so one guard there beats one per caller. The seam
-alone is not enough: the strategy and actor configs default to the literal string
-`runs/latest.jsonl` and never call the resolver, so the tripwire is what catches a regression
-there. It is function-scoped so the failure names the offending test rather than the suite.
-
-**Reversal condition.** `JournalEntry` grows a provenance field and every writer sets it, so a
-test-written record is distinguishable from a real one - at which point the seam is still worth
-keeping for tidiness but the tripwire could be relaxed to a warning.
-
----
-
-## D10 - `dry_run` means "do not submit"; live submission is gated by three opt-ins
-**2026-09-06**
-
-**Decision.** Split the two meanings `dry_run` carried. `dry_run` now means only "strategies
-journal the intent and do not submit an order"; `build_only` is the separate concern of
-constructing the node and exiting. `paper` has three named modes - OBSERVE (default: the node
-runs, gates evaluate, intents are journalled, nothing is submitted), BUILD ONLY (`--dry-run`),
-and LIVE (`--live`). LIVE requires all three of `allow_live: true` in the profile, the `--live`
-flag, and `ZERODTE_ALLOW_LIVE=1`; any missing opt-in **refuses the run with exit code 2 and names
-what is missing**, and never silently downgrades to OBSERVE. Every run prints a banner naming its
-mode, venue and testnet/mainnet before anything is constructed. Hard rule 5 in `CLAUDE.md` is
-amended accordingly.
-
-**Why.** Hard rule 5 previously said "`DRY_RUN` defaults to on". That was incoherent. `dry_run`
-also drives `_handle_dry_run_intent` in `strategies/base.py`, so defaulting it on would make every
-backtest journal `DRY_RUN_INTENT` and simulate no fills at all - producing runs with gates passing,
-zero trades and no PnL, which read as "the strategy found no edge" rather than "execution was
-switched off". A silently switched-off evaluation loop is worse than a loud failure.
-
-The rule's intent was right and was attached to the wrong flag: the dangerous default is live
-submission, not backtest execution. And the rule's other half was simply unimplemented - it
-promised an explicit `--live` flag that did not exist, so `paper` connected and submitted whenever
-`dry_run` was false and credentials happened to be present. That is one accidental condition, not
-three deliberate ones. OBSERVE also fills a real gap: `paper` previously had no mode that ran the
-node without submitting, which is what paper trading means.
-
-**Reversal condition.** If OBSERVE proves unable to connect for market data without execution
-credentials on some venue, it needs a per-venue answer rather than a fourth mode. If the
-three-opt-in gate is routinely satisfied by an exported shell variable plus a habitual flag, the
-env var has stopped being an independent signal and should be replaced by an interactive
-confirmation of the traded notional.
-
----
-
-## D11 - Combo-first atomic close, with short-leg-first leg-by-leg as the fallback (reverses "leg-by-leg unconditionally")
-**2026-09-06**
-
-**Decision.** The emergency flatten attempts an **atomic close on the combo instrument first** -
-one aggressive reduce-only LIMIT order priced through the implied touch, with a bounded
-reprice-and-retry loop - and only on exhaustion, rejection, or an unavailable combo book falls
-back to closing the legs individually, **short leg first**. Never the reverse order of
-preference, and the fallback is mandatory rather than optional. The design is written up as H3 in
-`docs/killswitch_plan.md`; **none of it is implemented**, and `docs/quant/risk.md` still records
-the operator kill switch as NOT IMPLEMENTED.
-
-**This reverses a previous position and the reversal is the point.** Open question 2 in
-`docs/killswitch_plan.md` was answered "leg-by-leg unconditionally, because a kill switch should
-be dumb", and the H3 task was written that way. That is overturned.
-
-**Why.** **Deribit portfolio margin can wedge a sequential unwind.** Closing one leg of a hedged
-pair raises the initial margin requirement on what remains, and can reject the second reduce-only
-order with "Not Enough Funds". That does not merely leave the account briefly exposed - it turns a
-transient naked short call into a **stuck** naked short call, at 0DTE, with the operator already
-pressing the emergency stop. Portfolio margin is exactly the regime this strategy trades in, and
-`docs/quant/risk.md` section 3 already records that collateral revalues with the position on
-coin-settled products. That failure mode is worse in kind, not merely in degree, than the risk
-the old decision was protecting against.
-
-The old argument was real and is not dismissed: an emergency-only fallback path is the
-least-tested code in the system, it runs only when something has already gone wrong, and a
-kill switch that is simple is a kill switch you can reason about at 3am. It is outweighed, and the
-mitigation is written into H3: the fallback is exercised by a unit test that forces the combo
-close to fail, on every run, rather than only by an integration test that takes the happy path.
-
-Three secondary facts constrain the shape and are worth recording because they are easy to get
-wrong. The atomic close cannot be a market order: `private/close_position` accepts only `type`
-`limit|market`, NT's Deribit adapter implements **no `close_position` method at all** (the string
-appears only in a rate-limit bucket), and Deribit's knowledge base says option combos support the
-limit type only - a claim that is **second-hand** (support.deribit.com returns 403) and in tension
-with the normative reference, which excludes only the trigger types
-("stop_limit, stop_market, take_limit, take_market, and trailing_stop ... are not supported for
-option and option_combo instruments") for combos. We design for limit-only because it is the
-assumption that is safe if it is wrong. The retry loop is bounded because an unbounded reprice on
-a 0DTE combo is a market order with no ceiling. And the combo close can vanish without warning:
-Deribit deactivates low-volume combo books (**error 13035**) into FIX `SecurityStatus 3`,
-"inactive (no new orders, edits, or cancellations)", which is why the fallback cannot be optional.
-
-**Reversal condition.** Any of three observations. (1) The testnet probe in H3.5 shows Deribit
-rejects `reduce_only` on an `option_combo` order, or that combo books for 0DTE strikes are
-routinely too illiquid for an aggressive limit to fill inside the retry budget - at which point
-the combo attempt becomes a wasted round trip during an emergency and leg-by-leg becomes the
-primary path again, with the margin hazard handled by holding explicit margin headroom instead.
-(2) The portfolio-margin wedge fails to reproduce on testnet when one leg of a filled combo is
-closed - the "Not Enough Funds" rejection is documented for hedged pairs generally, is
-second-hand, and has never been observed on a combo specifically, so it is the load-bearing claim
-here and the one most worth falsifying. (3) NautilusTrader's Deribit adapter gains per-leg fill
-synthesis and a working `close_position` (upstream issue #4329), at which point the whole
-sequence collapses into NT's own `market_exit` and this entry is deleted rather than reversed.
-
----
-
-## D12 - Short-leg-first is a hard ordering rule, and no unwind iterates a set
-**2026-09-06**
-
-**Decision.** Whenever any code path closes the legs of a structure individually, it closes the
-**short leg first** - buy back the short call, then sell the long. The leg collection is an
-**ordered** structure sorted short-risk-first from the signed leg amounts returned by
-`public/get_combos`; a Python `set` is never iterated to decide unwind order. This applies to the
-D11 fallback, to any future hedge unwind, and to anything else that legs out.
-
-**Why.** The wrong order leaves the account **naked short a call** - unbounded loss, on a 0DTE
-structure, during whatever event caused the flatten. NT's `market_exit` iterates
-`for instrument_id in instruments:` over a `cdef set[InstrumentId]`
-(`trading/strategy.pyx:1780-1794`), so the order is arbitrary and hash-dependent. If
-reconciliation ever materialises the two Deribit leg positions - which it does if the per-leg user
-trade does not inherit the parent combo order's `label`, a fact that is **NOT FOUND** in Deribit's
-spec - then NT legs out in hash order and can produce that naked short by itself.
-
-The reason this is a rule rather than an optimisation is that it is **cheap and unconditional**.
-It is a sort, it costs nothing, and it makes the hazard impossible **regardless of how the venue
-position question resolves** (92% two leg positions, with a real residual 8% - see H3.0 in
-`docs/killswitch_plan.md`). A guarantee that does not depend on an unresolved fact is worth more
-than one that does, so this lands whether or not the H3.5 probes are ever run.
-
-**Reversal condition.** A structure appears whose short leg genuinely cannot be closed first -
-for example one where the short is the illiquid leg and buying it back first reliably fails,
-leaving the hedge intact but the order sitting. That is a real case for some structures and it
-would need a per-structure ordering rule with its own test, not a return to arbitrary order.
-Arbitrary order is never correct again.
-
----
-
-## D13 - Spread exposure is tracked from OrderFilled, not read from the position cache
-**2026-09-06**
-
-**Decision.** For spread instruments, the strategy maintains its own signed per-instrument
-exposure record, updated only in `on_order_filled` from the `OrderFilled` events NautilusTrader
-does emit on the spread instrument. The flatten path, the flatness verification in
-`post_market_exit`, and the EXITING -> FLAT transition all read that record **in addition to**
-`Cache.orders_open`, `Cache.orders_inflight`, `Cache.positions_open` and
-`Portfolio.is_completely_flat()`. `cache.positions_open()` is never the sole source of exposure.
-
-**Why.** NautilusTrader 1.229.0 creates **no `Position` object at all** for a spread fill.
-`CryptoOptionSpread` carries `InstrumentClass.OPTION_SPREAD`, so `Instrument.is_spread()` is true,
-and the ExecutionEngine skips the position lifecycle (`execution/engine.pyx:1653`); the upstream
-docs state it plainly - "Positions are not created for spread instruments"
-(`docs/concepts/positions.md:445`). `market_exit()` builds its instrument set from
-`cache.positions_open()` plus open and in-flight orders
-(`trading/strategy.pyx:1780-1794`), so a filled combo whose orders have all completed contributes
-nothing to it. `strategies/reference.py:150-167` trades the Deribit vertical as one combo
-instrument, so today a filled combo plus `flatten_positions` would produce a journal that says
-flat and an account that is not. NT expects the adapter to synthesise per-leg fills - Interactive
-Brokers does (`_generate_leg_fill`, `-LEG-` client-order-id convention) - and the Deribit adapter
-has zero occurrences of combo, leg or spread in its execution path. Upstream issue **#4329**
-acknowledges the gap.
-
-This is deliberately a small record - a dict of `InstrumentId` to signed `Decimal`, mutated in one
-callback and read in three places. It is not a reimplementation of `Portfolio`, and it does not
-touch the clock, a queue or a scheduler. It exists only because the engine declines to create the
-object for this instrument class, which is precisely the T1 case: name the upstream capability
-stood in for, and name what lets us delete the wrapper.
-
-**Reversal condition.** The NautilusTrader Deribit adapter emits synthetic per-leg fills, or the
-ExecutionEngine creates positions for spread instruments (upstream issue #4329 resolved). Either
-one makes `cache.positions_open()` sufficient, at which point this record is **deleted**, not kept
-as belt-and-braces - two sources of truth for exposure is its own defect. A partial reversal also
-applies if the H3.5 testnet probe shows Deribit's per-leg user trades do NOT carry the parent
-order's `label`: reconciliation then materialises real leg positions and the record becomes a
-cross-check against them rather than the only view, which changes what `post_market_exit` should
-do on a disagreement between the two.
+Decisions a later session must not silently undo: the decision, the reason, what would reverse
+it. D1 to D13 date from 2026-09; D14 on were made by the reset and recorded 2026-12-04; there was
+never a D8. Superseded by the reset: D7 (doc tiers), D11 and D13 (combo close and the hand-kept
+exposure record; see D14). Bind no code today: D3, D4 (attribution) and D6 (shock grid, margin);
+their method is in `docs/quant/`. The full text of all of these is in git history.
+
+## Kept from before the reset
+
+**D1 - Extend NautilusTrader, do not vendor or rewrite it.** We own gates, the strategy FSM, the
+fee function, the journal and the run manifest. Why: engine code is unbounded work where a
+mistake costs money. Reverse when: tracking upstream costs more than owning the equivalent code.
+
+**D2 - A registered trial count, not a one-shot holdout.** Every backtest appends to
+`runs/trials.jsonl`; nothing switches that off and nothing reads it yet. Why: what corrupts
+inference is losing count of how often you looked. Reverse when: trials keep happening outside it.
+
+**D5 - LIMIT IOC only, and no maker fills in backtest (amended by the reset).** The strategy
+sends only LIMIT IOC orders at the touch. The backtest venue caps a fill at displayed size and
+gives a resting order an empty book, because `prob_fill_on_limit=0.0` alone does not stop one
+filling on a quote-only book. Why: a passive fill assumes front of queue and no adverse
+selection. Reverse when: a queue-position model exists and is checked against recorded fills.
+
+**D9 - Run artifacts go under `ZERODTE_RUNS_DIR`, default `runs/`.** `tests/conftest.py` points
+it at a tmp dir per test and fails any test that changes the real `runs/`. Why: the suite once
+appended to the operator's own journal. Reverse when: test records can be told from real ones.
+
+**D10 - `dry_run` means "do not submit" and does not default on.** `paper` is OBSERVE, with no
+execution client, unless `--live`, `allow_live: true` and `ZERODTE_ALLOW_LIVE=1` are all present;
+`--live` with one missing, or on mainnet, refuses the run. `--build-only` replaced `--dry-run`.
+Why: defaulting `dry_run` on makes every backtest trade nothing and look like "no edge". Reverse
+when: the env var sits exported in a shell; then confirm the notional interactively.
+
+**D12 - Short leg first on any unwind, in a fixed order.** `_work_exit` buys back every short
+before selling a long and picks by instrument id, never by set order. Why: the other order
+leaves a naked short call at 0DTE. Reverse when: a structure's short cannot be closed first; then
+a per-structure order with its own test, never an arbitrary one.
+
+## Made by the reset
+
+**D14 - Legs, not combos.** The vertical is two leg orders, long first; the short is sized to
+what the long filled, and a mismatch is unwound. Why (from the 2026-10-28 assessment, not
+re-checked on 1.231.0): the engine creates no position for a spread fill and the adapter does
+not synthesise leg fills (upstream #4329). Cost: leg risk between the two orders, no combo fee
+discount. Reverse when: upstream books combo fills on the legs.
+
+**D15 - Stay on NautilusTrader 1.231.0 for now.** Why: 2.0 has no final release (rc10,
+2026-11-30) and the code runs on 1.231.0. Cost: 1.x is end of life and gets no more fixes.
+Reverse when: 2.0 is released, or a fix we need exists only in 2.x. Then port.
+
+**D16 - Rewrite `is_inverse` when a backtest loads instruments.** The adapter marks BTC options
+inverse and the engine then computes PnL as qty * (1/open - 1/close): a 0.005 BTC gain on one
+contract shows as 33.3 BTC. `linearize_option` clears the flag at load, so catalogs keep what the
+venue sent. Live nodes are not fixed. Reverse when: the adapter or the engine gets it right.
+
+**D17 - The series is the nearest unexpired expiry in the cache, not a configured date.** Why: a
+configured date is wrong the next day, and the expiry hour is venue knowledge (hard rule 1). With
+nothing listed the strategy journals `NO_SERIES`. Reverse when: a strategy needs another series.
+
+**D18 - Entries are counted per attempt.** `max_entries_per_session` counts intents that passed
+the gates, filled or not, dry run included. Why: the cap then bounds orders sent, and an entry
+that keeps missing cannot fire every second all day. Reverse when: missed entries are shown to
+waste sessions; then cap attempts and fills separately.
+
+**D19 - Halt on positions the FSM does not manage.** Positions open at start
+(`OPEN_POSITIONS_AT_START`) or a round trip unfinished at expiry (`EXPIRED_OPEN`) stop all new
+entries; only a restart with no open positions clears it. Why: the FSM starts FLAT and cannot
+adopt legs or see settlement. Reverse when: it can rebuild a round trip from the cache.
+
+**D20 - Gate order and journal vocabulary changed (breaking, hard rule 8).** Order is SESSION,
+OPERATIONAL, LIQUIDITY, EDGE, GREEK; it was EDGE, LIQUIDITY, REGIME, SESSION, OPERATIONAL, GREEK.
+Why: a later stage's inputs may not exist when an earlier one fails. Dropped: stages REGIME and
+LEARNING, state `PendingApproval`, rules `min_liquidity_score`, `trading_state_inactive`,
+`feed_unhealthy`. Added rules: `max_leg_spread_pct`, `min_displayed_size`, `greeks_unknown`,
+`leg_data_unavailable`, `vol_forecast_unavailable`, `max_entries_per_session`,
+`max_premium_at_risk`. Journals from before the reset do not load.
+
+**D21 - One profile, no layering.** `configs/btc.yaml` is the whole config and unknown keys are
+errors. Why: nine merge layers hid what a run used, and a typo fell back to a default. Reverse
+when: a second profile exists and copying it is shown to cause drift.
+
+**D22 - The recorder records one series and exits.** A supervisor starts the next. Why: rolling
+inside the process leaks the old series' file handles, and one stream per expiry is the unit
+`convert` takes. Reverse when: the stream writer closes files on unsubscribe.
+
+**D23 - Tests build the synthetic catalog; no data fixtures are committed.** Why: the generator
+is seeded, byte-identical and reviewable as code, and it builds instruments as the adapter
+defines them, so the D16 fix runs in every test. Reverse when: a recorded slice is needed as a
+regression fixture; commit it small and say what it is.

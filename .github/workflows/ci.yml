@@ -10,16 +10,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      # Pinned to commit SHAs: a tag can be moved, a SHA cannot. setup-uv stopped
+      # publishing major tags at v8, so a full version is required there anyway.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           python-version: "3.14"
 
       - name: Sync dependencies
-        run: uv sync --group dev
+        run: uv sync --locked --group dev
 
       - name: Smoke import
         run: uv run python -c "import nautilus_trader; import nautilus_zerodte; print('ok')"
@@ -30,7 +32,6 @@ jobs:
       - name: Format check
         run: uv run ruff format --check src tests
 
-      # The whole suite, not tests/unit plus one integration file. CI previously ran 1 of 6
-      # integration files, so five of them could rot without anyone hearing about it.
+      # The whole suite, always: a test CI does not run is a test that rots.
       - name: Tests
         run: uv run pytest tests/ -q

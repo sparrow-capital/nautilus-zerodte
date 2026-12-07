@@ -1,30 +1,29 @@
-.PHONY: setup lint test backtest paper
+.PHONY: setup lint test synth backtest record demo
+
+# Override on the command line: make backtest CATALOG=data/catalogs/<day>
+CLI = uv run nautilus-zerodte
+CATALOG = data/catalogs/synthetic
 
 setup:
-	uv sync --group dev
+	uv sync --locked --group dev
 
 lint:
 	uv run ruff check src tests
 	uv run ruff format --check src tests
 
 test:
-	uv run pytest tests/
+	uv run pytest
+
+synth:
+	$(CLI) synth --out $(CATALOG)
 
 backtest:
-	uv run nautilus-zerodte backtest \
-		--config configs/profiles/paper_spy.yaml \
-		--catalog tests/fixtures/catalog
+	$(CLI) backtest --config configs/btc.yaml --catalog $(CATALOG)
 
-backtest-btc:
-	uv run nautilus-zerodte backtest \
-		--config configs/profiles/backtest_btc.yaml \
-		--catalog tests/fixtures/catalog_deribit
+# Network: Deribit mainnet public data. No keys, no orders.
+record:
+	$(CLI) record --config configs/btc.yaml
 
-backtest-spy:
-	uv run nautilus-zerodte backtest \
-		--config configs/profiles/backtest_spy.yaml \
-		--catalog tests/fixtures/catalog
-
-paper:
-	uv run nautilus-zerodte paper \
-		--config configs/profiles/paper_spy.yaml
+demo:
+	$(MAKE) synth
+	$(MAKE) backtest

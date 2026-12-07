@@ -1,161 +1,109 @@
-# Execution: fills, costs, and settlement
+# Execution: fills, costs and settlement
 
-How a modelled trade becomes a modelled fill, and why the defaults are unflattering on purpose.
+What a backtest fill is in this repo, what the venue charges, and what is not modelled.
 
-Read this before touching `costs/`, the backtest fee or fill model, or any edge calculation.
+**Not implemented:** latency, slippage, walking the book, a participation cap, maker fills,
+settlement at expiry, pin risk, and any cost-stress tooling.
 
----
+## 1. What the backtest actually does
 
-## 1. The fill model (T9)
+- **Data.** Quotes for the underlying and the options, venue greeks for the options. The book is
+  top of book only (`L1_MBP`), built from quotes. No trades, no depth.
+- **Instrument fix.** The adapter marks BTC options inverse. The engine then computes PnL as
+  `qty * (1/open - 1/close)`: buying one contract at 0.0100 and selling at 0.0150, a gain of
+  0.005 BTC, shows as 33.3 BTC. `venues/deribit.linearize_option` clears the flag when a backtest
+  loads the instruments. Catalogs keep the flag as recorded. A live node is not fixed.
+- **Venue.** NETTING, MARGIN, no base currency, a balance in the settlement currency (`1 BTC` in
+  the profile). HEDGING, CASH or a USD balance each break the accounting for these instruments.
+- **Orders.** The strategy sends LIMIT IOC only, priced at the touch of the last chain snapshot:
+  the ask to buy, the bid to sell. An IOC that does not fill is cancelled; nothing rests.
+- **Size.** A fill takes at most the displayed size (`liquidity_consumption`). The LIQUIDITY gate
+  also rejects an entry when either leg shows less than the order quantity.
+- **No maker fills.** `NoMakerFillModel` hands the engine an empty book for a resting order.
+  `prob_fill_on_limit=0.0` alone does not do that on a quote-only book.
+- **No latency and no slippage.** No latency model is configured and `prob_slippage` is 0: an
+  order is matched at the timestamp of the decision, against the book the decision read. That is
+  optimistic. The "one tick worse" stress in section 5 stands in for it.
+- **Fees.** `CappedOptionFeeModel`: the flat fee per contract from the instrument (`taker_fee`),
+  capped at `fees.option_premium_cap_rate` of the premium, times quantity and multiplier. The
+  edge gate calls the same function (`costs.capped_fee_per_contract`) on the prices it would
+  cross, and assumes the exit costs the entry's fees again. An option not quoted and settled in
+  its underlying raises: linear USDC options are unsupported.
+- **No settlement at expiry.** At the expiry timestamp the engine logs `No underlying instrument
+  for option ...` and leaves the position open. The run is marked not evidence, and a strategy
+  that reaches the roll with a round trip unfinished journals `EXPIRED_OPEN` and stops entering.
+  The defence is the forced flatten `exits.flatten_minutes_before_expiry` (30) before expiry.
 
-**In 0DTE options the fill model is the single largest manufacturer of fake edge.** The quoted
-spread on OTM strikes is routinely a large fraction of premium, displayed size is small, and a
-resting order fills precisely in the states where you wish it had not. A backtest that gets the
-signal right and the fill model wrong will look excellent and lose money.
+### What "edge" is
 
-Rules:
-
-1. **Cross the spread.** Aggressive fills at the far touch. Mid-price fills are forbidden.
-2. **Cap at displayed size**, then apply a participation cap as a fraction of displayed size.
-   Requesting more than is shown produces a partial fill, not a larger one at the same price.
-3. **No maker fills in backtest without a queue-position model.** Assuming passive fills means
-   assuming you were at the front of the queue and that nothing informed traded through you.
-   Both assumptions are wrong in the direction that flatters you. If a maker model is added, it
-   models queue position and adverse selection explicitly, or it does not ship.
-4. **Walk the book for size** rather than filling the whole clip at the touch.
-5. **When two modelling choices are defensible, take the worse one.** Where a parameter is
-   uncertain, stress it (`docs/quant/evaluation.md` section 6).
-
-## 2. The cost model (T7)
-
-The fee schedule, spread cost, and slippage assumption used by the pre-trade edge gate are the
-**same numbers** wired into the backtest fee model. One source, `configs/fees/`, consumed by both.
-Separate constants for gate and backtest is a defect, not a convenience.
-
-Current pre-trade form, from `costs/deribit.py`:
+Per contract, in the premium's currency:
 
 ```
-edge_after_cost_bps = edge_before_cost_bps
-                    - half_spread_bps
-                    - expected_slippage_bps
-                    - expected_commission_bps
+edge = fair_debit - exec_debit - 2 * entry_fees - exit_half_spread
 ```
 
-Deribit specifics that must stay in the model:
+`fair_debit` is Black-76 at the realized-volatility forecast, long strike minus short strike,
+divided by the forward when the premium is quoted in the underlying. `exec_debit` is the long
+ask minus the short bid. `exit_half_spread` is half of both legs' spreads. The EDGE gate compares
+`edge / exec_debit` in bps with `gates.min_edge_after_cost_bps`. The forecast is plain realized
+volatility times `vol.forecast_scale`. No run has shown that it predicts anything.
 
-- **Fees are charged on the underlying notional, not the premium**, and are capped as a fraction
-  of the option price. A naive premium-based fee model understates cost on cheap OTM options by a
-  large factor, which is precisely where a 0DTE strategy spends most of its time.
-- **Taker for IOC entries, maker only if a queue model exists.** `entry_liquidity` in the fee
-  schedule selects the rate; it must match what the fill model actually assumed.
-- **Combo and multi-leg orders are charged per leg.** A spread costs two legs, not one. Confirmed
-  live on 2026-09-06 from the venue side: the `option_combo` instrument itself reports **zero
-  maker and zero taker commission** while its leg instruments are fee-bearing. A cost model that
-  reads the fee off the combo instrument would therefore price a spread at zero, which is
-  precisely the flattering direction. Read fees from the legs, always.
-- **Delivery and settlement fees** apply to positions held to expiry, which for 0DTE is the normal
-  case rather than the exception.
-- **The perpetual hedge leg has its own fee and its own funding**, and both belong in the edge
-  calculation, not just in attribution.
+### How large the fees are
 
-Reconciliation is a regression, not a mean: `edge_realized ~ a + b * edge_predicted`, requiring
-`a` near zero and `b` near one. Details and rationale in `docs/quant/attribution.md` section 4.2.
+Fees are per contract and linear in quantity, so their share of the debit does not depend on
+order size. Worked from the schedule in section 2, where 3 bps of one BTC is a flat fee of 0.0003
+BTC per contract: buy a call at 0.0054 and sell one at 0.0006, a debit of 0.0048. The long leg pays
+`min(0.0003, 0.125 * 0.0054) = 0.0003` and the short leg `min(0.0003, 0.125 * 0.0006) = 0.000075`.
+Entry fees are 0.000375, 7.8% of the debit, and the exit pays about the same again. The cap binds
+on the cheap leg, which pays 12.5% of its premium each way.
 
-## 3. Settlement and expiry mechanics
+## 2. Venue facts that bear on cost and settlement
 
-0DTE means almost every position reaches expiry, so settlement is the normal path and must be
-modelled correctly.
+Deribit BTC options as of 2026-10-28, taken from the owner's state assessment of that date
+(not in git). Nothing in the code checks them. Check again before relying on one.
 
-- **Options settle against a time-averaged index print at expiry, not the last quote.** Confirm
-  the current Deribit specification for the averaging window and encode it; marking an expiring
-  position at last traded or last quoted price misprices every single expiry in the backtest.
-- **Deribit BTC and ETH options expire at 08:00 UTC.** `configs/session/crypto_deribit.yaml` and
-  the `market_close_utc` field carry this. It is a venue fact, so it lives in config, never in
-  core code.
-- **Pin risk is real.** A position at or near the strike at settlement has an uncertain outcome
-  that a mid-price mark will not show. Model the settlement outcome, not the mark.
-- **Settlement is coin-denominated.** The payout arrives in BTC and its USD value depends on the
-  settlement print, which is the same cross term described in
-  `docs/quant/attribution.md` section 3.
-- **The blackout window before expiry** (`blackout_minutes_before_close`) exists because
-  liquidity thins and spreads widen into settlement. It is a risk control, not a convenience, and
-  changing it is a decision that belongs in `docs/decisions.md`.
+- **Fees since 2026-08-01.** Options: 3 bps of the underlying per contract, maker and taker,
+  capped at 12.5% of premium. Perpetuals and futures: 1.5 bps maker, 3.5 bps taker. A combo order
+  pays no fee on its cheaper direction; we trade legs, so both legs pay. Daily options pay no
+  delivery fee.
+- **Expiry.** 08:00 UTC, four daily expiries listed. The expiry price is a 30-minute TWAP of the
+  index into 08:00, not the last quote.
+- **Settlement pause.** At 08:00 UTC the venue rejects orders with `settlement_in_progress`.
+- **Physical settlement.** Since 2026-08-01 an in-the-money inverse option settles into the
+  same-expiry daily future at the strike, which then cash-settles. A position held through
+  expiry becomes a futures position. Nothing here models that; be flat before 08:00.
+- **Measured spread.** On 2026-10-28 the 0DTE expiry's median two-sided spread was 0.0035 BTC,
+  about 8% of mark, with 32 of 54 strikes quoted. The profile's `max_leg_spread_pct` is 0.25.
+- **Cost floor.** Crossing that spread on entry and exit plus up to 12.5% of premium per leg in
+  fees is what an edge has to clear before it is an edge.
 
-## 3.5 Closing a combo, and what the venue and the engine will not do for you
+## 3. Rules for changing the fill or cost model (T7, T9)
 
-Added 2026-09-06 from Deribit combo research. **All of this describes constraints on a path that
-is not built.** The redesign lives in H3 of `docs/killswitch_plan.md`, the decisions are D11 to
-D13, and the operator kill switch remains NOT IMPLEMENTED (`docs/quant/risk.md` section 1).
+1. Cross the spread. No mid-price fills.
+2. Cap at displayed size. A larger request is a partial fill, not a bigger fill at the touch.
+3. No maker fills without a queue-position and adverse-selection model checked against recorded
+   fills.
+4. One cost function for the gate and the venue. Two sets of constants is a defect.
+5. Fee rates come from the instrument and the profile, never from a constant in core code.
+6. When two modelling choices are defensible, take the worse one.
 
-- **A combo close is a LIMIT order, not a market order.** `private/close_position` accepts only
-  `type` `limit|market`, NautilusTrader's Deribit adapter implements **no `close_position` method
-  at all** (the string appears only in a rate-limit bucket), and Deribit's knowledge base states
-  option combos support the limit type only. That KB sentence is **second-hand**
-  (support.deribit.com returns 403 to both WebFetch and curl) and is in tension with the
-  normative API reference, which excludes only the trigger types for combos
-  ("stop_limit, stop_market, take_limit, take_market, and trailing_stop ... are not supported for
-  option and option_combo instruments"). One of the two is wrong. We design for limit-only
-  because that is the assumption that is safe if it turns out to be the wrong one, which means an
-  aggressive reduce-only limit through the implied touch plus a **bounded** reprice loop - an
-  unbounded reprice on a 0DTE combo is a market order with no ceiling.
-- **The combo book can disappear.** Deribit deactivates low-volume combo books (soft and hard
-  caps, **error 13035**) into FIX `SecurityStatus 3`, "inactive (no new orders, edits, or
-  cancellations)", and the changelog says clients cannot even subscribe to a non-open instrument.
-  Any close path that only knows how to trade the combo has no exit when this happens. A
-  leg-by-leg fallback is mandatory, and it closes the short leg first (D12).
-- **A leg-level cancel does not cancel combo orders.** `private/cancel_all_by_instrument` defaults
-  `include_combos=false`. Cancel on the combo explicitly, or set the flag.
-- **Load the leg instruments alongside the combos.** The adapter drops a user trade whose
-  `instrument_name` is not in its instrument cache, with a warning and nothing else. Combos
-  without legs means silently lost fills.
-- **The instrument object does not know its own legs.** `CryptoOptionSpread` carries
-  `strategy_type` and no legs, no strike and no option kind (`crypto_option_spread.pyx`). Legs come
-  from `public/get_combos` or `public/get_combo_details` as `{instrument_name, amount}` with the
-  sign carrying direction - verified live, a `BTC-CCOND-...` condor resolves to
-  `[+1 77000-C, -1 78000-C, -1 80500-C, +1 81500-C]`. The `develop`-branch adapter also attaches
-  `deribit_combo_id`, `deribit_combo_state` and `deribit_combo_legs` to the instrument's untyped
-  `info` map; check the keys exist at the pinned version before depending on them.
-- **Combo-level greeks exist and are not trustworthy raw.** A live `public/ticker` on
-  `BTC-RRITM-11SEP26-75000_84000` returned `delta 1.77439`, `gamma -2e-05`, `vega -7.49861`,
-  `theta 29.52107`, `rho 20.78882`, `mark_price 0.0059` and **`mark_iv -1.75`**. A negative
-  implied volatility is proof that not every combo-level derived field is meaningful. Sum the
-  legs' own greeks weighted by signed leg amount times combo size, and calibrate any combo-level
-  number against a hand-computed leg sum before trusting it.
-- **A combo is a fully lifecycled instrument.** Live metadata carries `expiration_timestamp`,
-  `settlement_period` ("day"/"week"), `settlement_currency`, `contract_size` and `instrument_id`;
-  it reaches state `delivered` and is archived under `expired=true`. What is genuinely absent is
-  any settlement, delivery, exercise or expiry **process** for a combo anywhere in the spec (the
-  `settlement_type` taxonomy covers futures, perpetuals and options only), and a combo ticker
-  carries no `settlement_price` while its leg does. **Do not use this as an argument that the
-  account holds the legs rather than the combo** - it does not support that conclusion, and a
-  previous version of these docs leaned on it. The evidence that does support it is accounting and
-  lifecycle: `open_interest` removed from the combo ticker as an announced breaking change and
-  absent live while the leg shows 96.4, exchange-side deactivation of combo books, zero commission
-  on the combo, and Deribit's `include_combos` wording locating the position at the leg. That puts
-  it at **92%**, with a real residual **8%**: no normative sentence in the API reference answers
-  it, and the positions-only `kind_without_spot` filter enum still lists both combo kinds.
+## 4. Units
 
-## 4. Units, and the mistake to avoid
+Premium is in BTC per contract, strikes and the forward are in USD, settlement is in BTC.
 
-Deribit options are quoted in coin, settle in coin, and are struck against a USD index. The
-easiest way to produce a beautiful backtest of a losing strategy is to mix the two silently.
+- `strategy.premium_in_underlying` decides from the instrument whether fair value is divided by
+  the forward. A premium not in its settlement currency is refused, because the risk caps are
+  settlement-currency amounts.
+- Contract multiplier, tick size and minimum quantity come from the instrument.
+- Any conversion between BTC and USD must name the price and its timestamp. A BTC PnL valued in
+  USD has a cross term (`docs/quant/attribution.md`).
 
-- Settlement currency is explicit at every boundary; never inferred.
-- Any conversion between coin and USD names the price it converted at and the timestamp of that
-  price.
-- Contract multiplier, tick size, and minimum trade amount come from the instrument, never from a
-  constant in core code (`docs/venues.md`).
-
-## 5. Stress defaults
-
-The cost stress in the evaluation protocol runs at:
+## 5. Stress defaults (not implemented)
 
 | Knob | Stressed value |
 | --- | --- |
 | Fees | 2x |
-| Slippage | 2x |
 | Fill price | One tick worse |
 | Displayed size | Halved |
 
-A candidate whose edge does not survive all four simultaneously had an edge in the cost model,
-not in the market.
+An edge that does not survive all three at once was in the cost model, not in the market.

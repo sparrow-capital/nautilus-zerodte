@@ -4,7 +4,7 @@ alwaysApply: true
 ---
 # nautilus-zerodte
 
-**The rules are in `CLAUDE.md` at the repo root, and are routed from `INDEX.md`.** Read those.
+**The rules are in `CLAUDE.md` at the repo root.** Read it.
 Do not duplicate rules here; a second copy is a copy that goes stale.
 
 Minimum context if you read nothing else:
@@ -13,6 +13,6 @@ Minimum context if you read nothing else:
 - NautilusTrader is the trading engine. Do not reimplement matching, order books, or event loops.
 - No secrets in source control. `.env.example` documents names; values come from the environment.
 - **Every change lands with its tests in the same pass**, and a bug fix gets a test that fails on
-  the unfixed code. See `docs/testing.md`.
+  the unfixed code.
 - `ponytail.mdc` governs how much code you write. `CLAUDE.md` governs what it must guarantee.
   Where they conflict, `CLAUDE.md` wins.
