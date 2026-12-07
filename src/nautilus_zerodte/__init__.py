@@ -1,3 +1,3 @@
-"""nautilus-zerodte - 0DTE extension layer on NautilusTrader."""
+"""0DTE options research and trading extension for NautilusTrader."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

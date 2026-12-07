@@ -1,1 +1,0 @@
-"""NT Strategy implementations."""

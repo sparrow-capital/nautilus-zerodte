@@ -1,0 +1,65 @@
+# Deribit BTC 0DTE profile. One file; nothing is merged into it.
+# Used by backtest, paper and record alike (T4: one strategy, one config, three modes).
+
+trader_id: ZERODTE-001
+strategy_id: ZeroDte-001
+
+# One of three opt-ins for real orders (with --live and ZERODTE_ALLOW_LIVE=1). Leave false.
+allow_live: false
+
+market:
+  venue: DERIBIT
+  underlying_id: BTC-PERPETUAL.DERIBIT
+  # Inverse options: BTC underlying, premium and settlement in BTC.
+  option_underlying: BTC
+  option_settlement: BTC
+
+structure:
+  strike_width: 1000        # USD between the long and the short call strike
+  order_qty: 0.1            # contracts per leg (venue minimum)
+  chain_snapshot_interval_ms: 1000
+
+gates:
+  min_edge_after_cost_bps: 0.0   # of the entry debit, after fees and the exit half-spread
+  max_leg_spread_pct: 0.25       # (ask - bid) / mid on the worse leg
+  min_hours_to_expiry: 1.0       # no entries inside the last hour
+  max_hours_to_expiry: 8.0       # 0DTE only: nothing before the final 8 hours
+  max_quote_age_secs: 10.0       # underlying quote and chain snapshot
+  max_leg_quote_age_secs: 60.0   # an option quote only updates when its book changes
+  max_greeks_age_secs: 30.0
+
+risk:
+  max_net_delta: 0.5             # BTC-equivalent
+  max_net_gamma: 0.01
+  max_net_vega: 50.0             # USD per vol point
+  max_premium_at_risk: 0.005     # BTC: the most one entry may pay
+  max_daily_loss: 0.01           # BTC: no new entries once the session is down this much
+  max_entries_per_session: 1
+
+exits:
+  take_profit_pct: 0.5
+  stop_loss_pct: 0.5
+  flatten_minutes_before_expiry: 30   # be flat before the venue's settlement pause
+
+vol:
+  sample_secs: 60
+  lookback_secs: 3600
+  min_samples: 30
+  forecast_scale: 1.0
+
+fees:
+  option_premium_cap_rate: 0.125      # venue caps the option fee at 12.5% of premium
+
+backtest:
+  starting_balances: ["1 BTC"]
+
+live:
+  testnet: true
+  # Not DERIBIT_API_KEY: the engine's adapter reads that name on its own and would
+  # authenticate a session that was meant to be public-data only.
+  api_key_env: ZERODTE_DERIBIT_API_KEY
+  api_secret_env: ZERODTE_DERIBIT_API_SECRET
+
+recorder:
+  greeks_interval: null
+  exit_delay_secs: 60

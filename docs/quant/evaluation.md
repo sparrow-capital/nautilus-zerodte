@@ -1,174 +1,110 @@
-# Evaluation protocol
+# Evaluation
 
-The core workflow of this project. A parameter change is adopted only if it survives every step. The
-sequence exists because **search finds noise by default**, so the burden of proof sits on the
-candidate, not on the sceptic.
+How a change to a number in `configs/btc.yaml` should be judged.
 
-Read this before running a sweep, tuning a parameter, choosing a statistic, or writing up a
-result.
+**Not implemented:** walk-forward splits, purge and embargo, CPCV, PBO, PSR and DSR, sweeps, cost
+stress, null baselines, bootstrap intervals, the holdout budget, a backtest-to-paper comparison,
+and any report. Sections 2 to 10 are the method to build to, not a description of code.
 
----
+**What exists:** `backtest` over one catalog, its gate report and manifest, `runs/trials.jsonl`.
 
-## 0. The governing idea
+## 1. What you can do today
 
-You cannot manufacture more Deribit 0DTE history. Every evaluation consumes a finite,
-non-replenishable resource: unseen data. The protocol is designed around that scarcity.
+1. Record a series and convert it (`README.md`). A run on a synthetic catalog is not evidence.
+2. Run `backtest`. Read the gate report first: the rule with the most rejections is the number
+   that binds. `GATE_SUMMARY` counters are exact; a `GATE_REJECT` line is written only when the
+   reason changes.
+3. Change one number, commit, rerun. A dirty tree makes the run not evidence.
+4. Compare runs through their manifests. A different `catalog_sha256` is different data and the
+   runs are not comparable. A different `git_sha` confounds them unless the diff is understood.
 
-Two things follow. First, held-out data is **budgeted and accounted**, not treated as sacred and
-then quietly abused. Second, the statistic reported must already contain the correction for how
-hard we searched, because nobody applies a mental haircut correctly after the fact.
+This supports finding which gate stops the strategy and what one day's fills cost. It supports
+no statistic: one catalog is one expiry, the profile allows one entry per session, and recorded
+days cannot yet be merged, so a run is a few trades at most. Do not compute a Sharpe ratio.
 
----
+Each `PNL` journal line carries `edge_predicted_bps` and `edge_realized_bps`. Across enough round
+trips, regress realized on predicted and require an intercept near zero and a slope near one
+(T7). That regression is not written.
 
-## 1. Record
-
-Capture real Deribit data into the catalog (`docs/implementation/live-catalog-capture.md`).
-
-**Synthetic fixtures are plumbing tests, not evidence.** `configs/profiles/backtest_btc.yaml`
-sets `min_edge_after_cost_bps: -5000.0` so a synthetic fixture with unrealistic spreads can pass.
-Any config that relaxes a gate carries a comment saying so, and **the harness refuses to emit a
-tuning report from a run whose config disabled a gate.**
-
-Record the raw quote and chain stream, not a derived feature set. Derived features can be
-recomputed; a stream you failed to record is gone.
+**The trial registry.** `backtest` appends one JSON line per run to `trials.jsonl` in the runs
+directory: run name, `started_at`, `config_sha256`, `catalog_sha256`, `evidence` with its
+reasons, and the summary numbers. Nothing switches it off and nothing reads it yet. It lives
+under `runs/`, which is not in git, so it counts trials on one machine, and `ZERODTE_RUNS_DIR`
+moves it. N for any deflation is every line in it, across every session, not the last sweep.
 
 ## 2. Split before you look
 
-- **Walk-forward across time.** Never a random shuffle: market data is not IID and shuffling
-  destroys exactly the structure a strategy claims to exploit.
-- **Purge and embargo.** Remove training samples whose outcome window overlaps a test window, and
-  embargo a gap after each test window before training resumes. A trade spanning a boundary leaks
-  the answer across it. This is a hard requirement, not a refinement.
-- **Anchored or rolling is a decision, not a default.** Anchored assumes the distant past still
-  informs; rolling assumes it does not. State which and why.
+- **Walk-forward across time.** Never a random shuffle: market data is not IID.
+- **Purge and embargo.** Drop training samples whose outcome window overlaps a test window, and
+  leave a gap after each test window. A trade spanning a boundary leaks the answer across it.
+- **Anchored or rolling is a decision.** State which and why.
 
 ## 3. Prefer CPCV to a single holdout
 
-Combinatorially purged cross-validation gives a **distribution** of out-of-sample paths rather
-than one draw. One holdout run gives a point estimate with no error bar, which is how a lucky
-split becomes a strategy.
+One holdout run is a point estimate with no error bar. Combinatorially purged cross-validation
+gives a distribution of out-of-sample paths. From it compute PBO: the probability that the
+configuration chosen in-sample lands below the median out-of-sample. PBO above about 0.5 means
+the selection is no better than chance; discard the sweep. Report the dispersion across paths.
 
-From the CPCV path distribution, compute:
+## 4. Sweeps and neighbourhood stability
 
-- **PBO, the probability of backtest overfitting** (via CSCV): the probability that the
-  configuration selected in-sample lands below median out-of-sample. **PBO above roughly 0.5 means
-  the selection procedure is worse than choosing at random** and the sweep should be discarded
-  rather than reported.
-- The dispersion of out-of-sample performance across paths. A wide dispersion with a good mean is
-  a strategy that depends on which month you started.
+Declare the parameter space before the sweep runs. Every configuration tried is a trial and goes
+in the registry, reported or not. The winner's neighbours must also be profitable: a sharp peak
+in parameter space is overfitting, a plateau is a signal. Prefer the centre of a plateau.
 
-## 4. Sweep, and register every trial
+## 5. Cost stress
 
-Coarse grid or random search over a **declared** parameter space, declared before the sweep runs.
+Rerun the candidate at 2x fees, fills one tick worse and displayed size halved, all at once. An
+edge that dies under stress was in the cost model, not the market. `docs/quant/execution.md` has
+the measured venue costs.
 
-**The trial registry is program-wide and append-only.** N is not "configurations in this sweep",
-it is every configuration ever evaluated against data, across every session and every person.
-Selection bias compounds across time, and a registry that resets between sessions measures
-nothing. The registry records: parameter set, data range, run manifest hash, and the resulting
-statistic.
+## 6. Null baselines
 
-## 5. Neighbourhood stability
+"Beats zero" is not a result. The candidate must beat the same structure entered at random times
+with matched trade count and holding period; for a premium-selling structure, a matched short
+strangle at the same delta; and a stationary block bootstrap of its own return series (blocks
+keep the autocorrelation).
 
-The winning configuration's neighbours must also be profitable.
+## 7. Deflated statistics
 
-**A sharp peak in parameter space is overfitting. A plateau is a signal.** Report the plateau
-width, not just the peak value, and prefer the centre of a plateau to the top of a spike even
-when the spike scores higher. A parameter you cannot perturb by ten percent without losing the
-edge is not a parameter, it is a coincidence.
-
-## 6. Cost stress
-
-Re-run the candidate at:
-
-- 2x fees,
-- 2x slippage,
-- fills one tick worse,
-- displayed size halved.
-
-A candidate whose edge dies under stress had an edge in the cost model, not in the market. See
-`docs/quant/execution.md`.
-
-## 7. Null baselines
-
-"Beats zero" is not a result. The candidate must beat all of:
-
-- **Random entry with matched trade count and holding period.** Controls for the payoff shape of
-  simply being in the market.
-- **A matched short strangle at the same delta.** For any premium-selling structure this is the
-  real null: much of what looks like edge is just being short vol and getting paid for it until
-  the jump.
-- **Buy and hold the underlying**, cost-adjusted.
-- **A stationary block bootstrap of the return series.** Blocks preserve autocorrelation; an IID
-  shuffle destroys it and makes the null trivially easy to beat.
-
-## 8. Deflated statistics
-
-**Do not report a raw Sharpe ratio.** Sharpe assumes IID, near-normal returns. A short-gamma 0DTE
-book is negatively skewed with fat tails, and Sharpe systematically flatters exactly that profile.
-
-Report instead:
+Do not report a raw Sharpe ratio: it assumes IID, near-normal returns, and option returns are
+skewed and fat-tailed. Report instead:
 
 | Statistic | Why |
 | --- | --- |
-| **Probabilistic Sharpe Ratio (PSR)** | Corrects for skew, kurtosis, and sample length. Gives a probability that true Sharpe exceeds a benchmark. |
-| **Deflated Sharpe Ratio (DSR)** | PSR with the benchmark set by the number of trials and the variance of the statistic across those trials. This is the number that answers "did we find this or did we search for it". |
-| **PBO** (from CPCV) | Probability the selection procedure is overfitting. |
-| **CVaR at 95 and 99** | Tail loss. The number that decides survivability. |
-| **Max drawdown, and drawdown-to-mean-return** | Path risk, which Sharpe does not see. |
-| **Effective N** | See below. |
-| **Cost as a fraction of gross PnL** | If the edge is smaller than the cost model's error, the strategy is untradeable regardless of the equity curve. |
+| PSR | Corrects Sharpe for skew, kurtosis and sample length. |
+| DSR | PSR with the benchmark set by the trial count. Answers "found, or searched for". |
+| PBO | Probability the selection procedure is overfitting. |
+| CVaR at 95 and 99 | Tail loss. Decides survivability. |
+| Max drawdown | Path risk, which Sharpe does not see. |
+| Effective N | Trades inside one regime are correlated. Adjust the count for autocorrelation. |
+| Cost as a fraction of gross PnL | An edge smaller than the cost model's error is untradeable. |
 
-**Effective sample size, not trade count.** 0DTE gives many trades, but trades inside a regime are
-heavily correlated, so the effective sample is far smaller than the count and the error bars are
-far wider than they look. Report effective N adjusted for autocorrelation of the per-trade return
-series, and use it in every interval. A thousand correlated trades in three regimes is closer to
-three observations than to a thousand.
+State the minimum backtest length for the target Sharpe and the trial count. If the recorded
+history is shorter, say so instead of reporting the number.
 
-**Minimum backtest length.** For a target Sharpe and a given number of trials, there is a minimum
-history below which an observed result is expected under the null. Compute it and state it. If
-the available history is shorter, say so in the report rather than reporting the number as if it
-meant something.
+## 8. Holdout budget
 
-## 9. Holdout budget
+A holdout may be opened more than once, but every opening is a registered trial. Never re-tune
+on it and rerun. Forward time is the only holdout that cannot be peeked at: OBSERVE runs accrue
+unseen data every day.
 
-The holdout may be opened more than once. Each opening is **registered** and counts as a trial.
+## 9. Paper parity
 
-- A hard budget for the program, default **10 openings**, after which the holdout is retired and
-  a new one accrues from newly arrived data.
-- **Never re-tune on the holdout and re-run it.** That converts it into training data, and unlike
-  an honest extra look, it cannot be corrected for.
+Run OBSERVE over a live window, record the same window, and compare the intents with a backtest
+of that recording. A divergence is a bug to fix before the result is trusted. OBSERVE fills
+nothing, so only decisions can be compared. Both read mainnet public data, so the two see the
+same books; this comparison has not been run yet.
 
-**The incorruptible holdout is forward time.** Paper trading accrues genuinely unseen data every
-day and cannot be peeked at in advance. Historical holdout is a convenience; forward paper is the
-real test. Budget accordingly.
+## 10. Decide and write it down
 
-## 10. Paper parity
-
-Run the candidate on the paper node over a live window, and compare per intent against a backtest
-replay of the same window. Divergence beyond tolerance is a bug to fix before the result is
-trusted, not a discrepancy to note and move past. See `docs/testing.md`.
-
-## 11. Attribution gate
-
-Decompose the result (`docs/quant/attribution.md`). **A profitable run whose PnL has a
-significantly signed residual is not adopted**, because the unexplained component is a modelling
-error with a direction and it will not keep pointing our way.
-
-## 12. Decide and write it down
-
-Add an entry to `docs/decisions.md` with the decision, the evidence (run manifest hashes), and
-the **reversal condition**: what would have to be observed for us to undo this.
-
----
+A profitable run whose PnL has a signed unexplained residual is not adopted
+(`docs/quant/attribution.md`). An adopted change gets an entry in `docs/decisions.md` with the
+run directories it rests on and what would reverse it.
 
 ## Reporting rules
 
-- **Risk before return, on the page and in that order.** Every report leads with max drawdown,
-  the loss distribution, the worst single trade, the worst day, and time to recovery. Return comes
-  after, because that is the order in which they kill you.
-- **Every number carries the run manifest hash** that produced it (`docs/evidence.md`).
-- **Every point estimate carries an interval**, bootstrapped, per T2.
-- **State the trial count** next to every headline statistic. A DSR reported without N is not
-  interpretable.
-- Report the number of configurations that were *not* reported. Selective reporting inside a
-  sweep is the same bias at a smaller scale.
+- Risk before return: max drawdown, the loss distribution, the worst trade and the worst day.
+- Every number names the run it came from; a run is citable only with its `manifest.json`.
+- Every point estimate carries an interval.
+- State the trial count next to every headline statistic, and how many runs were not reported.
