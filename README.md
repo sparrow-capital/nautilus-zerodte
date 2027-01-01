@@ -1,5 +1,11 @@
 # nautilus-zerodte
 
+**Archived 2027-01-02.** No further work lands here. The code is dated against NautilusTrader
+(1.x is end of life) and is being replaced by a new repo built from our own philosophy, so that
+we stay close to every decision instead of onboarding to a large engine. What carries over is in
+`docs/successor.md`; why is D24 in `docs/decisions.md`. Everything below describes the repo as
+it was left.
+
 A small extension of [NautilusTrader](https://github.com/nautechsystems/nautilus_trader) 1.231.0
 for researching 0DTE options on Deribit. It has one strategy (a debit call vertical on the nearest
 BTC expiry, a naive baseline with no demonstrated edge), a backtest runner that says whether a run

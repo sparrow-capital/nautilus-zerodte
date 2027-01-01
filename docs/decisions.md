@@ -88,3 +88,13 @@ inside the process leaks the old series' file handles, and one stream per expiry
 is seeded, byte-identical and reviewable as code, and it builds instruments as the adapter
 defines them, so the D16 fix runs in every test. Reverse when: a recorded slice is needed as a
 regression fixture; commit it small and say what it is.
+
+## Archive
+
+**D24 - Archive this repo and build a successor from our own philosophy (2027-01-02).** No
+further work lands here. Why: NautilusTrader 1.x is end of life and nearly everything would need
+a port (D15), and staying means onboarding to a large engine whose behaviour we keep discovering
+rather than deciding (D14, D16, D5, no settlement at expiry). The part we own and understand is
+small. The successor keeps the tenets and the market-facing decisions and reopens D1 (which
+engine, if any); `docs/successor.md` lists what carries over. Reverse when: the successor is
+abandoned before it reaches this repo's loop (record, convert, backtest, observe).
