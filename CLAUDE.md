@@ -1,5 +1,8 @@
 # CLAUDE.md - nautilus-zerodte
 
+**This repo is archived (D24, 2027-01-02). Do not add features or fixes here.** Read it for
+reference only; new work goes in the successor repo. `docs/successor.md` says what to carry over.
+
 A thin extension of NautilusTrader 1.231.0 (pinned): one 0DTE strategy on Deribit BTC options, a
 backtest runner, a recorder and an observe-only paper mode. `README.md` says what exists and what
 does not. This file is loaded on every turn and holds rules only.
